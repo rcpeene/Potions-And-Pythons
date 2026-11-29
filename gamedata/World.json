@@ -327,8 +327,7 @@
 						"aliases": ["bread","breadroll","roll","biscuit"],
 						"weight": 2,
 						"durability": 2,
-						"composition": "bread",
-						"heal": 1
+						"composition": "bread"
 					}
 				]
 			},

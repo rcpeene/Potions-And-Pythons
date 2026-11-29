@@ -44,6 +44,25 @@ shortactions = {"cast","here","room","clear","cls","quit"}
 
 cancels = {"cancel","done","end","nevermind","no","nvm","undo"}
 
+# fluid names implying their own vessel; a bottle of one borrows its name
+# outright ("a green potion", not "a bottle of green potion")
+vesselTerms = {"potion","elixir","philter","tonic","brew","cordial"}
+
+# vessel names with a good participle form ("a bottled fairy"); vessels
+# without one fall back to the listing form ("a cask with a fairy in it")
+vesselParticiples = {"bottle":"bottled","box":"boxed","cage":"caged",
+	"can":"canned","crate":"crated","jug":"jugged","pot":"potted",
+	"tin":"tinned"}
+
+# irregular plural forms consulted by Core.pluralize before its suffix rules
+plurals = {"calf":"calves","child":"children","deer":"deer","die":"dice",
+	"dwarf":"dwarves","elf":"elves","fish":"fish","foot":"feet","goose":"geese",
+	"half":"halves","knife":"knives","leaf":"leaves","life":"lives",
+	"loaf":"loaves","man":"men","moose":"moose","mouse":"mice","ox":"oxen",
+	"person":"people","sheaf":"sheaves","sheep":"sheep","shelf":"shelves",
+	"self":"selves","staff":"staves","thief":"thieves","tooth":"teeth",
+	"wife":"wives","wolf":"wolves","woman":"women"}
+
 yesses = {"absolutely","affirmative","aye","certainly","definitely","indeed","ja","ok","okay","oui","si","sure","surely","y","ya","yaa","yaaa","yaaaa","ye","yea","yeah","yes","yess","yesss","yup"}
 
 noes = {"absolutely not","certainly not","definitely not","n","na","nah","nahh","nahhh","nay","negative","negatory","nein","no","noo","nooo","noooo","nope"}
@@ -92,7 +111,7 @@ emphasis = ("a whopping","a staggering","a crushing","a devastating","a monstrou
 
 # emphasis phrases for reporting outright implausible figures
 superEmphasis = ("a ridiculous","a colossal","an absurd","a cataclysmic","a ludicrous",
-"a preposterous","an earth-shattering","a silly little")
+"a preposterous","a mind-boggling","an earth-shattering","a silly little")
 
 
 # gear dict used to initialize creatures
@@ -338,6 +357,10 @@ class Material:
 	# 6-10 = explosive (any fire triggers ignite; a single blunt hit of
 	#        100 - 20*(volatility-5) damage triggers its impact effects)
 	volatility: int = 0
+	# one effective gulp of this substance
+	dose: int = 4
+	# how strongly this material smells/tastes
+	pungency: int = 1
 	# if either sense is omitted, it is derived from the other at init;
 	# materials with neither get nondescript defaults, as does texture
 	taste: str = None
@@ -403,60 +426,60 @@ class Material:
 
 # the single source of truth for material properties, keyed by material name
 materials = {m.name: m for m in (
-	Material(name="acid",liquid=True,taste="It tastes painful... Ouch!"),
-	Material(name="air",transparent=True),
-	Material(name="black potion",liquid=True,volatility=9,taste="It tastes acrid, like smoke and saltpeter.",scent="It smells faintly of sulfur and char.",consume=(("damage",10,"x"),),ignite=(("explode","t"),),impact=(("explode","t"),)),
+	Material(name="acid",liquid=True,pungency=2,taste="It tastes painful... Ouch!"),
+	Material(name="air",transparent=True,pungency=0),
+	Material(name="black potion",liquid=True,volatility=9,pungency=4,taste="It tastes acrid, like smoke and saltpeter.",scent="It smells faintly of sulfur and char.",consume=(("damage",10,"x"),),ignite=(("explode","t"),),impact=(("explode","t"),)),
 	Material(name="blue potion",liquid=True,taste="It tastes cool and tingly, like a winter breeze.",consume=(("resurge",20),)),
-	Material(name="bread",taste="It tastes like fluffy dreams and joy.",texture="It is soft and fluffy."),
+	Material(name="bread",pungency=2,taste="It tastes like fluffy dreams and joy.",texture="It is soft and fluffy.",consume=(("heal",10),)),
 	Material(name="brick",density=2,shatterable=True,taste="It tastes like dry gritty clay.",texture="It feels flat and gritty."),
 	Material(name="bronze",density=3,taste="It has a light metallic taste."),
 	Material(name="canvas",texture="It feels like coarse woven fabric."),
 	Material(name="ceramic",density=2,shatterable=True,texture="It feels smooth and almost squeaky."),
-	Material(name="cheese",taste="It tastes sharp, creamy, and divine.",scent="It has a pungent funk."),
+	Material(name="cheese",pungency=5,taste="It tastes sharp, creamy, and divine.",scent="It has a pungent funk."),
 	Material(name="clay",density=2,texture="It feels dense and earthen."),
 	Material(name="cloth",texture="It feels soft and woven."),
-	Material(name="coffee",liquid=True,taste="It tastes bold, bitter, and invigorating.",scent="It has a rich, roasty aroma.",consume=(("impartStatus","invigorated",50),)),
-	Material(name="crystal",density=2,transparent=True,shatterable=True,texture="It feels smooth and solid."),
+	Material(name="coffee",liquid=True,pungency=3,taste="It tastes bold, bitter, and invigorating.",scent="It has a rich, roasty aroma.",consume=(("impartStatus","invigorated",50,"POTION"),)),
+	Material(name="crystal",density=2,transparent=True,shatterable=True,pungency=0,texture="It feels smooth and solid."),
 	Material(name="earth",taste="It has a sharp taste of ancient musty dirt.",texture="It feels dry and crumbly."),
-	Material(name="energy"),
-	Material(name="fire",scent="It smells of smoke and char.",texture="It feels searingly hot!"),
-	Material(name="flesh",taste="Yuck!",scent="It smells a little like body odor.",texture="It feels soft and fleshy."),
+	Material(name="energy",pungency=0),
+	Material(name="fire",pungency=3,scent="It smells of smoke and char.",texture="It feels searingly hot!"),
+	Material(name="flesh",pungency=2,taste="Yuck!",scent="It smells a little like body odor.",texture="It feels soft and fleshy."),
 	Material(name="freshwater",liquid=True,taste="It tastes crisp and pure.",texture="It feels cold and wet."),
-	Material(name="glass",density=2,transparent=True,shatterable=True,taste="It has little taste.",texture="It is very smooth."),
-	Material(name="gold",density=4),
+	Material(name="glass",density=2,transparent=True,shatterable=True,pungency=0,taste="It has little taste.",texture="It is very smooth."),
+	Material(name="gold",density=4,pungency=0),
 	Material(name="grass",taste="It tastes like grass.",texture="It feels soft and grassy."),
-	Material(name="green potion",liquid=True,taste="It tastes sharp and herbaceous.",consume=(("impartStatus","swiftness",100),)),
-	Material(name="ice",transparent=True),
+	Material(name="green potion",liquid=True,taste="It tastes sharp and herbaceous.",consume=(("impartStatus","swiftness",100,"POTION"),)),
+	Material(name="ice",transparent=True,pungency=0),
 	Material(name="iron",density=3,taste="It tastes like iron.",texture="It feels smooth and sturdy."),
 	Material(name="lava",density=2,liquid=True),
 	Material(name="lead",density=4,taste="It tastes sweet and metallic. Probably fine."),
 	Material(name="leather",texture="It feels tough and supple."),
-	Material(name="magic"),
-	Material(name="mud",taste="It is wet and pungent, tasting mildly of dirt.",texture="It feels wet and sticky."),
-	Material(name="mudwater",liquid=True,taste="It tastes dank and dirty.",texture="It feels wet and slightly slimy."),
-	Material(name="oil",liquid=True,volatility=4,taste="It tastes oily.",texture="It feels wet and oily.",ignite=(("areaStatus","burning",15),)),
+	Material(name="magic",pungency=0),
+	Material(name="mud",pungency=2,taste="It is wet and pungent, tasting mildly of dirt.",texture="It feels wet and sticky."),
+	Material(name="mudwater",liquid=True,pungency=2,taste="It tastes dank and dirty.",texture="It feels wet and slightly slimy."),
+	Material(name="oil",liquid=True,volatility=4,pungency=2,taste="It tastes oily.",texture="It feels wet and oily.",ignite=(("areaStatus","burning",15),)),
 	Material(name="paper",texture="It feels thin and dry."),
 	Material(name="python",texture="It feels smooth and scaly. Ew."),
 	Material(name="red potion",liquid=True,taste="It tastes sweet and warm, like cherries and cinnamon.",consume=(("heal",20),)),
 	Material(name="rust",taste="It tastes like dirty iron.",texture="It feels rough."),
 	Material(name="saltwater",liquid=True,taste="It tastes salty and foamy.",texture="It feels wet and foamy."),
 	Material(name="sand",texture="It feels coarse and rough."),
-	Material(name="silver",density=4),
+	Material(name="silver",density=4,pungency=0),
 	Material(name="slime",liquid=True),
-	Material(name="smoke",scent="It smells of noxious smoke."),
+	Material(name="smoke",pungency=4,scent="It smells of noxious smoke."),
 	Material(name="soil",taste="It has a deep and full fresh earthy taste.",texture="It feels loamy and moist."),
 	Material(name="steel",density=3,taste="It has a slightly metallic taste.",texture="It feels smooth and sturdy."),
 	Material(name="stone",density=2,shatterable=True,taste="It has a dull taste of chalk and lime.",texture="It feels slighty rough and very solid."),
-	Material(name="urine",liquid=True,taste="It tastes acrid and bitter."),
+	Material(name="urine",liquid=True,pungency=3,taste="It tastes acrid and bitter."),
 	Material(name="vegetable",taste="It tastes... nutritious",texture="It feels firm and fibrous."),
-	Material(name="void"),
-	Material(name="water",liquid=True,transparent=True,taste="It doesn't taste like much.",texture="It feels wet."),
+	Material(name="void",pungency=0),
+	Material(name="water",liquid=True,transparent=True,pungency=0,taste="It doesn't taste like much.",texture="It feels wet."),
 	Material(name="wicker",texture="It feels like woven dry reeds."),
-	Material(name="wine",liquid=True,taste="It tastes rich, fruity, and dry.",texture="It feels wet and slightly sticky."),
+	Material(name="wine",liquid=True,pungency=2,taste="It tastes rich, fruity, and dry.",texture="It feels wet and slightly sticky."),
 	Material(name="wood",taste="It has a heady and slightly bitter taste.",texture="It feels like a hard sturdy wood."),
 	# ylem is the primordial undifferentiated substance; it is the material of
 	# anything whose composition is None or not registered here
-	Material(name="ylem"),
+	Material(name="ylem",pungency=0),
 )}
 # unregistered compositions resolve to ylem, the formless default material
 DEFAULT_MATERIAL = materials["ylem"]

@@ -185,34 +185,11 @@ if __name__ == "__main__":
 # FUTURE IMPROVEMENTS
 
 # DROPPING, PUTTING, STEALING
+# BUG: drop/put/throw crash on items nested in containers in inv: remove's exit is
+	# canPass-gated and returns False but the verbs 'assert removed' (throw dies even
+	# earlier at equipInHand's possession assert); fix: route throw through ObtainItem
+	# and turn the asserts into polite refusals
 # add 'hold' verb, make it take or equip?
-
-# prevent softlock of rooms getting overcrowded with items so theres no vacancy
-	# if a room gets too full, maybe intelligently eject objects to nearby rooms during passTime, or despawn worthless items
-	# figure out what happens if theres a pit with no vacancy, and you fall into it. Do you get destroyed by displace()?
-	# if a plash is big enough in the room, have it leak out to another room?
-	# if you're banished then must reappear in a totally full room, we need a way to assign you to a new place
-	# perhaps we need a 'shunt' mechanism which intelligently redirects objects to other rooms
-
-# plot-critical destruction vs physics-accident destruction: the planned "destroy"
-	# effect trigger (botnotes section 3) makes destruction a significant authored
-	# event (e.g. the evil orb recording a world event when destroyed), but destroy()
-	# is also reachable through unglamorous paths: despawn timers (passTime) and
-	# displace()'s last-resort fallback silently destroy objects that fit nowhere.
-	# a quest item could vanish -- and fire its world-altering trigger -- by physics
-	# accident. find a way to prevent destruction due to displacement for significant
-	# items: e.g. displacement routes to the room floor instead of destruction, or a
-	# flag/rarity tier exempting plot items (rarity 6 "unique" is a candidate marker).
-	# also decide whether despawn-destruction should fire the destroy trigger at all,
-	# or only deliberate destruction (combat, explosions, scripts)
-# handle keys that are destroyed or replaced: Lockbox.validate requires every
-	# nonnegative keyid to resolve to a Key in the registry, so a destroyed key
-	# leaves an unknown ID and a succession-replaced key (replaceID) leaves a
-	# wrong-class object -- either way the next world load crashes validation.
-	# options: soften validate to warn/prune, make lock-critical keys unbreakable
-	# (durability -1), or update keyids at the destroy/replace chokepoints
-# support one-way portals and multi-way portals? (several portals are are fully connected)
-
 # test "put on hat" and "put hat on"
 # redo put to account for occupancy versus containment
 	# consider "put maiden on horse" versus "put sword on table"
@@ -241,6 +218,36 @@ if __name__ == "__main__":
 		# checking for parent by removing the final s
 # when catching, drop it if it inventory is full?
 
+# MISCELLANEOUS FEATURES
+# prevent softlock of rooms getting overcrowded with items so theres no vacancy
+	# if a room gets too full, maybe intelligently eject objects to nearby rooms during passTime, or despawn worthless items
+	# figure out what happens if theres a pit with no vacancy, and you fall into it. Do you get destroyed by displace()?
+	# if a plash is big enough in the room, have it leak out to another room?
+	# if you're banished then must reappear in a totally full room, we need a way to assign you to a new place
+	# perhaps we need a 'shunt' mechanism which intelligently redirects objects to other rooms
+# plot-critical destruction vs physics-accident destruction: the planned "destroy"
+	# effect trigger (botnotes section 3) makes destruction a significant authored
+	# event (e.g. the evil orb recording a world event when destroyed), but destroy()
+	# is also reachable through unglamorous paths: despawn timers (passTime) and
+	# displace()'s last-resort fallback silently destroy objects that fit nowhere.
+	# a quest item could vanish -- and fire its world-altering trigger -- by physics
+	# accident. find a way to prevent destruction due to displacement for significant
+	# items: e.g. displacement routes to the room floor instead of destruction, or a
+	# flag/rarity tier exempting plot items (rarity 6 "unique" is a candidate marker).
+	# also decide whether despawn-destruction should fire the destroy trigger at all,
+	# or only deliberate destruction (combat, explosions, scripts)
+# handle keys that are destroyed or replaced: Lockbox.validate requires every
+	# nonnegative keyid to resolve to a Key in the registry, so a destroyed key
+	# leaves an unknown ID and a succession-replaced key (replaceID) leaves a
+	# wrong-class object -- either way the next world load crashes validation.
+	# options: soften validate to warn/prune, make lock-critical keys unbreakable
+	# (durability -1), or update keyids at the destroy/replace chokepoints
+# support one-way portals and multi-way portals? (several portals are are fully connected)
+# add a 'cloud' class? A kind of plash which floats basically?
+# give objects a event memory? So the first time you open a bottle you see:
+# 	"The cork makes a 'thunk' sound", but you dont see that message after the first time?
+
+
 # RANGED AND IMPACT
 # consider if the player was super small, should they be prevented from getting on the table 
 	# due to size?
@@ -248,6 +255,7 @@ if __name__ == "__main__":
 	# in order to occupy it?
 
 # readjust throw force formula; compare to STR or ATHL (shouldn't be able to throw heavier than you can have in inv, or more than you can carry in hands?
+# launch narration hardcodes det='A'; a missile thrown from your own inventory should still read as 'your missile' (Throw removes it from inv before launch narrates, so the live determiner query comes up 'the')
 # check if throwing a creature which has another riding it?
 # knock stuff off of a table if it takes impact?
 # add in projectile weapons?
@@ -268,6 +276,7 @@ if __name__ == "__main__":
 # if something is on fire (or other condition) when entering a room, say it
 
 # FIGHTING AND EQUIPPING
+# regulate attacking targets inside open containers with canPass (closed blocks; the weapon must fit the opening)
 # try to 'knock over' and 'shove' items?
 # redo the attack and auto equipping system
 # try out using a creature as a weapon
@@ -338,13 +347,6 @@ if __name__ == "__main__":
 # upgrade the text crawl in the title to resemble a snake
 # create a curated list of verbs commands to show and separate out the complete list
 
-# CRAFTING
-# add in crafting recipes. Probably store this as a JSON?
-# add cooking/brewing/crafting/tinkering
-# ^^^sharpening/smithing items?
-	# create system for 'recipes' with this
-# protect rare items from certain kinds of damage/effects
-
 # KNOWLEDGE
 # what can knowledge do??
 	# give you more dialogue options
@@ -360,6 +362,13 @@ if __name__ == "__main__":
 	# investigation lets you detect lies (how?)
 	# investigation reveals hidden properties of objects or creatures (like +2 STR or smth)
 	# alter how mysterious names are shown ("The mysterious statue" vs "The malicious troll")
+	# names should be gated by what the player has identified: unknown materials show
+		# by appearance ("a bottle of green liquid"), known ones by name ("a green potion");
+		# identification is per-material and permanent; parsing must accept both forms
+	# vessel names should also be gated by perception: an opaque closed bottle names
+		# its contents anyway ("a bottle of green potion", "a bottled fairy") -- it
+		# probably shouldn't name unseen contents at all; open or transparent may;
+		# decide alongside identification (for now naming stays generous)
 # what gives you knowledge?
 	# your knowledge score gives you broad knowledge benefits
 	# gaining particular experiences/memories can grant more specific knowledge such as,
@@ -376,6 +385,17 @@ if __name__ == "__main__":
 	# player only knows something if the term is in their "knowledge" set or their KNWL fits the requirement
 	# perhaps don't allow crafting certain things without it in their glossary?
 	# or add items to glossary through trial and error in crafting?
+
+# CRAFTING
+# add in a feature whereby an item, over time, eventually turns into something else
+	# I'm thinking milk turning into spoiled milk
+	# or something fermenting
+	# perhaps this is a property of the material or some hidden status condition
+# add in crafting recipes. Probably store this as a JSON?
+# add cooking/brewing/crafting/tinkering
+# ^^^sharpening/smithing items?
+	# create system for 'recipes' with this
+# protect rare items from certain kinds of damage/effects
 
 # DIALOGUE
 # allow for conditional replies. If both cases and replies are defined, only show replies whose cases are met

@@ -775,7 +775,7 @@ def misspell(text):
 		# print(text+"\n",i,t0,t1,t2,"\n")
 		match (t0,t1,t2):
 			# double letter -> single letter
-			case (x,y,z) if x ==y and x in "sltfrmnbdcz": repl = cat(x,z)
+			case (x,y,z) if x == y and x in "sltfrmnbdcz": repl = cat(x,z)
 			# oor -> or
 			case ("o","o","r"): repl = "or"
 			# ore -> or
@@ -842,6 +842,32 @@ def expandDir(term):
 		return Data.directions[term]
 	else:
 		return term
+
+
+# pluralize a term's head noun, or its last word
+# ("head in a jar" -> "heads in a jar")
+def pluralize(name):
+	if name in Data.plurals:
+		return Data.plurals[name]
+	words = name.split()
+	# pluralize the word before a postmodifying preposition, or the last word
+	if len(words) > 1:
+		h = -1
+		for i in range(1,len(words)):
+			if words[i] in Data.prepositions:
+				h = i - 1
+				break
+		words[h] = pluralize(words[h])
+		# a plural subject takes a plural pronoun 
+		# "with things in it" -> "with things in them"
+		if words[-1] == "it":
+			words[-1] = "them"
+		return " ".join(words)
+	if name.endswith(("s","x","z","ch","sh")):
+		return name + "es"
+	if name.endswith("y") and len(name) > 1 and name[-2] not in Data.vowels:
+		return name[:-1] + "ies"
+	return name + "s"
 
 
 # returns list of (obj,n) where n is the count of object in objects
@@ -992,7 +1018,8 @@ def percentChance(p):
 #        |
 #     saffron
 # d is the 'degree' of the query; how thorough it is
-# if d is 0: looks in objects which are not "closed" and not in creature inventories
+# if d is 0: looks in objects which are transparent or not "closed"
+# and not in creature inventories
 # i.e. "visible" to the player (only cat, trunk, sword, wizard)
 # if d is 1: look in objects that are not locked and not in creature inventories
 # i.e. objects which are "available" to the player (also lockbox, candle)
@@ -1003,10 +1030,12 @@ def percentChance(p):
 # this function is a wrapper for objQueryRecur()
 def objQuery(root,key=None,d=0):
 	if key is None: key = lambda obj:True
-	matches = set()
+	# query results are deterministically ordered
+	matches = []
 	traversed = set()
 	if key(root):
-		matches.add(root)
+		matches.append(root)
+	traversed.add(root)
 	matches = objQueryRecur(root,matches,key,d,traversed)
 	return matches
 
@@ -1017,9 +1046,11 @@ def objQueryRecur(node,matches,key,d,traversed):
 		if obj in traversed: continue
 		traversed.add(obj)
 		# check if obj is a match
-		if key(obj): matches.add(obj)
+		if key(obj): matches.append(obj)
 		# depending on the degree, dont query into closed, Creature or locked objects
-		if d == 0 and hasattr(obj,"closed") and obj.closed: continue
+		# a transparent closed container is still seen through (d == 0)
+		if d == 0 and hasattr(obj,"closed") and obj.closed and \
+		not obj.material().transparent: continue
 		elif (d <= 1) and isinstance(obj,Creature): continue
 		elif d <= 2 and hasattr(obj,"locked") and obj.locked: continue
 		# recur the query on each object's subtree
@@ -1813,13 +1844,17 @@ class GameObject():
 
 	def __lt__(self,other):
 		if hasMethod(other,"Weight"):
-			other = other.Weight()
+			if self.Weight() == other.Weight():
+				return (getattr(self,"id",0) or 0) < (getattr(other,"id",0) or 0)
+			return self.Weight() < other.Weight()
 		return self.Weight() < other
 
 
 	def __gt__(self,other):
 		if hasMethod(other,"Weight"):
-			other = other.Weight()
+			if self.Weight() == other.Weight():
+				return (getattr(self,"id",0) or 0) > (getattr(other,"id",0) or 0)
+			return self.Weight() > other.Weight()
 		return self.Weight() > other
 
 
@@ -1907,6 +1942,12 @@ class GameObject():
 		if hasattr(self,"ancestors") and player in self.ancestors():
 			return "your"
 		return "the"
+
+
+	def Plural(self):
+		if self.plural is not None:
+			return self.plural
+		return pluralize(self.name)
 
 
 	# integral to objQuery() (see comments)
@@ -2162,15 +2203,18 @@ class GameObject():
 	# gets an object's name in various grammatical contexts
 	# such as 'an elephant', 'the elephants', 'The elephant', '3 elephants', etc.
 	# det should be given as 'a' or 'the'
-	def nounPhrase(self,det="",n=-1,plural=False,cap=0,includePosture=False):
-		# if det.lower() == "the":
+	# plain requests the object named as itself, never by derived identity
+	def nounPhrase(self,det="",n=-1,plural=False,cap=0,includePosture=False,
+	plain=False):
 		strname = self.name
+		if plain and det == "":
+			det = self.definiteDeterminer()
 		if len(strname) == 0:
 			return ""
 		if n > 1:
 			plural = True
 		if plural:
-			strname = self.plural
+			strname = self.Plural()
 		if n > 1:
 			strname = str(n) + " " + strname
 		# if self.determiner is not None and det == "":
@@ -2592,11 +2636,9 @@ class Game():
 					surface.id = self.getNextID()
 				self.registerItem(surface)
 
-		# register the item if it is not already registered and return
+		# register the item and any factory-born children it was built with
 		if isinstance(runtimeObject,Item):
-			if runtimeObject.id is None:
-				runtimeObject.id = self.getNextID()
-			self.registerItem(runtimeObject)
+			self.registerSpawnTree(runtimeObject)
 		return runtimeObject
 
 
@@ -2862,9 +2904,9 @@ class Game():
 		# clear the registry to start fresh
 		self.clearRegistry()
 		# convert the flexible JSON into the canonical form expected by the builder
-		normalizedWorld = self.normalizeWorldData(worldSpec,playerSpec)
+		worldData = self.normalizeWorldData(worldSpec,playerSpec)
 		# instantiate the world and its objects
-		builtWorld,playerObj = self.instantiateWorld(normalizedWorld)
+		builtWorld,playerObj = self.instantiateWorld(worldData)
 		# publish the world as global objects used by enmeshWorld and validateWorld
 		global world, player
 		world = builtWorld
@@ -2991,7 +3033,7 @@ class Game():
 			if isinstance(parent,Creature):
 				attached = parent.ObtainItem(obj,silent=True)
 			elif hasMethod(parent,"enter"):
-				attached = parent.enter(obj)
+				attached = parent.enter(obj,bypass=True)
 			else:
 				self.unregisterSpawnTree(newObjects)
 				raise TypeError(f"Cannot spawn into {parent}")
@@ -3531,7 +3573,7 @@ class Room(GameObject):
 
 
 	# apply any room effects to the obj entering
-	def enter(self,obj):
+	def enter(self,obj,bypass=False):
 		if not self.canAdd(obj):
 			return False
 		isPlash = hasMethod(obj,"Spill")
@@ -3591,7 +3633,7 @@ class Room(GameObject):
 
 
 	# remove any room effects from the obj exiting
-	def exit(self,obj):
+	def exit(self,obj,bypass=False):
 		if obj in getattr(self,"permanents",()):
 			return False
 		obj.removeStatus(reqSource="AREA")
@@ -3926,7 +3968,7 @@ class Item(GameObject):
 	def __init__(self,name,desc,weight,durability,composition,aliases=None,rarity=1,
 	status=None,plural=None,descname=None,determiner=None,pronoun="it",occupyprep="on",
 	fixed=False,mention=True,longevity=None,despawnTimer=None,scent=None,flavor=None,
-	texture=None,platform=None,immersed=None,minGripsNeeded=1,latent=None,
+	texture=None,pungency=None,platform=None,immersed=None,minGripsNeeded=1,latent=None,
 	effects=None,id=None):
 
 		### Basic Properties
@@ -3956,14 +3998,13 @@ class Item(GameObject):
 		self.scent = scent
 		self.flavor = flavor
 		self.texture = texture
+		self.pungency = pungency
 		self.minGripsNeeded = minGripsNeeded
 		assert self.minGripsNeeded >= 1
 
 		### Grammatical Properties
 
 		self.plural = plural
-		if self.plural is None:
-			self.plural = self.name + 's'
 		self.determiner = determiner
 		self.pronoun = Data.objectives.get(pronoun,pronoun)
 		self.occupyprep = occupyprep
@@ -4175,13 +4216,14 @@ class Item(GameObject):
 
 
 	# change location while deferring status reports until the transition is complete
-	def changeLocation(self,newparent,silent=False):
+	def changeLocation(self,newparent,silent=False,bypass=False):
 		with game.deferStatusReports():
-			return self._changeLocation(newparent,silent=silent)
+			return self._changeLocation(newparent,silent=silent,
+				bypass=bypass)
 
 
 	# change location to a new Room/Container
-	def _changeLocation(self,newparent,silent=False):
+	def _changeLocation(self,newparent,silent=False,bypass=False):
 		if not newparent.canAdd(self):
 			if newparent.vacancy() != -1 and self.Size() > newparent.vacancy():
 				self.Print(f"There's not enough space for {-self}.")
@@ -4189,17 +4231,18 @@ class Item(GameObject):
 				self.Print(f"Entering {-newparent} fails.")
 			return False
 
-		# Item cant be covered by another object when changing rooms
+		# attempting to change rooms sacrifices any cover
 		self.clearCovering()
 		# store this, it would be empty after changing rooms
 		occupants = self.occupants()
 		prevparent = self.parent
 		if prevparent:
-			prevparent.exit(self)
+			exited = prevparent.exit(self,bypass=bypass)
+			assert exited, f"Failed to remove {self} from {prevparent}"
 		if self is player.parent:
 			Print(f"{+self} rumbles...")
 
-		entered = newparent.enter(self)
+		entered = newparent.enter(self,bypass=bypass)
 		assert entered, f"{self} failed to enter {newparent}"
 
 		# everything on top of this item is thrown with it, landing separately
@@ -4406,7 +4449,7 @@ class Item(GameObject):
 		parent = self.parent
 		if parent is not None:
 			for item in getattr(self,"items",[]).copy():
-				item.changeLocation(parent)
+				item.changeLocation(parent,bypass=True)
 		# TODO: find a way to preserve important items here?
 		# destroy contents if no parent exists
 		# use a while loop because destroyed children can dump contents into our items
@@ -4583,7 +4626,7 @@ class Item(GameObject):
 		if isinstance(self.parent,Creature):
 			removed = self.parent.remove(self,silent=True)
 			assert removed, f"Failed to remove {self} from {self.parent}"
-		return self.changeLocation(destination)
+		return self.changeLocation(destination,bypass=True)
 
 
 	# fire this item's effect descriptors for one trigger
@@ -5373,6 +5416,12 @@ class Item(GameObject):
 		return self.texture if self.texture is not None else self.material().texture
 
 
+	# resolve pungency: a per-instance pungency wins, then the material's
+	def Pungency(self):
+		return self.pungency if self.pungency is not None else \
+			self.material().pungency
+
+
 	# return the greatest weight that does not exceed the given size
 	# useful for examining hypothetical size changes
 	def maxWeightAtSize(self,size):
@@ -5418,13 +5467,16 @@ class Item(GameObject):
 		color = Data.rarityColors.get(self.rarity,"w")
 		if player.hasStatus("apathy"): color = "w"
 		displayName = self.name
-		if count > 1: displayName = self.plural + f" ({count})"
+		if count > 1: displayName = self.Plural() + f" ({count})"
 		return tinge(color,displayName)[0]
 
 
 	# intelligently get name of this item in various grammatical forms
-	def nounPhrase(self,det="",n=-1,plural=False,cap=0,includePosture=False):
-		if det.lower() == "the":
+	def nounPhrase(self,det="",n=-1,plural=False,cap=0,includePosture=False,
+	plain=False):
+		if plain and det == "":
+			det = self.definiteDeterminer()
+		if plain or det.lower() == "the":
 			strname = self.name
 		else:
 			occupants = self.occupants()
@@ -5440,7 +5492,7 @@ class Item(GameObject):
 		if n > 1:
 			plural = True
 		if plural:
-			strname = self.plural
+			strname = self.Plural()
 		if n > 1:
 			strname = str(n) + " " + strname
 		# if self.determiner is not None and det == "":
@@ -5810,13 +5862,14 @@ class Creature(Item):
 
 
 	# change location while deferring status reports until the transition is complete
-	def changeLocation(self,newparent,silent=False):
+	def changeLocation(self,newparent,silent=False,bypass=False):
 		with game.deferStatusReports():
-			return self._changeLocation(newparent,silent=silent)
+			return self._changeLocation(newparent,silent=silent,
+				bypass=bypass)
 
 
 	# change location to a new Room/Container, return True on success
-	def _changeLocation(self,newparent,silent=False):
+	def _changeLocation(self,newparent,silent=False,bypass=False):
 		assert not isinstance(newparent,Creature)
 		wasSubmerged = self.hasStatus("submerged")
 		# store these, they would be empty after changing rooms
@@ -5830,18 +5883,21 @@ class Creature(Item):
 		if not self.canChangeLocation(newparent,silent=silent):
 			return False
 
+		# attempting to change rooms sacrifices any cover
 		self.removeCover()
 		self.clearCovering()
 
 		prevparent = self.parent
 		if prevparent:
-			prevparent.exit(self)
+			exited = prevparent.exit(self,bypass=bypass)
+			assert exited, f"Failed to remove {self} from {prevparent}"
+
 		if self is player:
 			if not prevparent or \
 			(newparent.room() != prevparent.room()) and \
 			newparent.surroundings() is newparent.room():
 				game.changeRoom(newparent)
-		entered = newparent.enter(self)
+		entered = newparent.enter(self,bypass=bypass)
 		assert entered, f"{self} failed to enter {newparent}"
 		if wasSubmerged and self.immersed is not None and \
 		self.immersed.canSubmerge(self) and not self.hasStatus("submerged"):
@@ -7206,9 +7262,16 @@ class Creature(Item):
 			self.Print(f"You can't eat {-food} from another Creature's Inventory.")
 			return False
 		else:
+			# eating from a closed vessel requires opening it first
+			if getattr(oldParent,"closed",False):
+				if not oldParent.open(self):
+					return False
+			# the vessel's opening must admit the food out
+			if hasMethod(oldParent,"canPass") and not oldParent.canPass(food):
+				return False
 			removed = oldParent.exit(food)
 		assert removed, f"Failed to remove {food} from {oldParent}"
-		food.consume()
+		food.consume(self)
 
 
 	def Emerge(self):
@@ -7332,6 +7395,14 @@ class Creature(Item):
 
 		if self.canObtain(I,silent=silent):
 			if oldParent:
+				# taking from a closed vessel requires opening it first
+				if getattr(oldParent,"closed",False):
+					if not oldParent.open(self,silent=silent):
+						return False
+				# the vessel's opening must admit the item out
+				if hasMethod(oldParent,"canPass") and \
+				not oldParent.canPass(I,silent=silent):
+					return False
 				if isinstance(oldParent,Creature):
 					removed = oldParent.remove(I,silent=True)
 				else:
@@ -7890,7 +7961,7 @@ class Creature(Item):
 		if n > 1:
 			plural = True
 		if plural:
-			strname = self.plural
+			strname = self.Plural()
 		if includePosture:
 			strname = f"{self.posture()} {strname}"
 		if n > 1:
@@ -8840,7 +8911,7 @@ class Person(Speaker,Humanoid):
 		if n > 1:
 			plural = True
 		if plural:
-			strname = self.plural
+			strname = self.Plural()
 		if includePosture:
 			strname = f"{self.posture()} {strname}"
 		if n > 1:
@@ -9517,7 +9588,7 @@ class Container(Portal):
 
 
 	# try to enter the Container, applying any relevant status effects
-	def enter(self,traverser):
+	def enter(self,traverser,bypass=False):
 		return Room.enter(self,traverser)
 
 
@@ -9538,7 +9609,7 @@ class Container(Portal):
 
 
 	# try to exit the Container, removing any relevant status effects
-	def exit(self,traverser):
+	def exit(self,traverser,bypass=False):
 		if traverser not in self:
 			return False
 		traverser.removeStatus("hidden",reqSource="CONTAINER")

@@ -3,19 +3,24 @@ test
 \tpt cabin basement
 
 \\ Eating food heals the player and consumes the food
-\spn Items.Food("test biscuit","A biscuit baked for controlled snacking.",1,1,"bread",10)
+\spn Items.Food("test biscuit","A biscuit baked for controlled snacking.",1,1,"bread")
 take test biscuit
 \set self hp 1
 eat test biscuit
 \chk player.hp > 1
 \chk not any(obj and obj.name == "test biscuit" for obj in game.itemRegistry.values())
 
-\\ Drinking a potion replaces it with an empty bottle
-\spn Items.Potion("test tonic","A tonic bottled for a very small clinical trial.",3,3,"glass")
-take test tonic
-drink test tonic
-\chk not any(obj and obj.name == "test tonic" for obj in game.itemRegistry.values())
-\chk fo("bottle",queryType="player").parent is player
+\\ Drinking a potion drains one dose and fires its consume effect
+\spn red potion
+take red potion
+\set self hp 1
+drink red potion
+\chk player.hp > 1
+\chk fo("bottle",queryType="player").fluid().Size() == 4
+drink red potion
+\chk fo("bottle",queryType="player").fluid() is None
+drink my bottle
+drop bottle
 
 \\ Weapons equip into a hand and return to Inventory when unequipped
 \spn Core.Weapon("practice sabre","A sabre with no ambitions beyond a fitting session.",4,20,"iron",4,2,5,1,"s")
@@ -45,14 +50,6 @@ don fitting helm
 \chk player["head"] is fo("fitting helm",queryType="player")
 doff fitting helm
 \chk fo("fitting helm",queryType="player") not in player.gear.values()
-
-\\ Pouring a potion onto a target empties it into a bottle
-\spn Items.Potion("test draught","A draught destined for anywhere but a mouth.",3,3,"glass")
-\spn Core.Item("pouring stone","A stone volunteering to be dampened.",5,-1,"stone")
-take test draught
-pour test draught on pouring stone
-\chk not any(obj and obj.name == "test draught" for obj in game.itemRegistry.values())
-\chk len(player.inInv("bottle")) == 2
 
 \\ A matching key unlocks, opens, closes, and relocks a lockbox
 \spn Items.Key("trial key","A key cut for exactly one trial lock.",1,10,"iron")

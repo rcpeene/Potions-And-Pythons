@@ -58,12 +58,6 @@ class Bed(Core.Item):
 
 
 
-# Bottles are glass vessels; they shatter via Item.shatter when they break
-class Bottle(Core.Item):
-	pass
-
-
-
 # Box is a container that can be opened and closed to hide contents and prevent passage
 class Box(Core.Container):
 	def __init__(self,name,desc,weight,durability,composition,items,closed=False,**kwargs):
@@ -79,34 +73,58 @@ class Box(Core.Container):
 	def canPass(self,obj,silent=False):
 		if self.closed:
 			if not silent:
-				Core.Print(f"{+self} is closed.")
+				Core.Print(f"{self.nounPhrase(cap=1,plain=True)} is closed.")
 			return False
 		if self.Capacity() == -1:
 			return True
 		return obj.totalSize() <= self.Capacity()
 
 
-	def enter(self,traverser):
-		self.closed = False
+	# entry and exit must pass through the opening
+	# spawning and displacement may bypass it
+	def enter(self,traverser,bypass=False):
+		if not bypass and not self.canPass(traverser,silent=True):
+			return False
 		return super().enter(traverser)
 
 
-	def exit(self,traverser):
-		self.closed = False
+	def exit(self,traverser,bypass=False):
+		if not bypass and not self.canPass(traverser,silent=True):
+			return False
 		return super().exit(traverser)
 
 
 	def examine(self,looker):
-		if self.closed and looker not in self.items:
+		# a transparent box is examined through its walls without opening
+		if self.closed and looker not in self.items and \
+		not self.material().transparent:
 			return self.open(looker)
 		return super().examine(looker)
+
+
+	# a closed or empty box smells only of itself; an open one wafts
+	# its most pungent content's scent, breaking ties by size
+	def smell(self,smeller):
+		if smeller.hasStatus("apathy"):
+			return super().smell(smeller)
+		if self.closed:
+			smeller.Print(f"You smell {self.nounPhrase(plain=True)}. It is closed.")
+			return super().smell(smeller)
+		if not self.items:
+			smeller.Print(f"You smell {self.nounPhrase(plain=True)}. It is empty.")
+			return super().smell(smeller)
+		smeller.Print(f"You sniff from {self.nounPhrase(plain=True)}.")
+		obj = max(self.items,
+			key=lambda i:(i.Pungency(),i.Size(),-i.id))
+		smeller.Print(obj.Scent())
+		return True
 
 
 	# sets closed false, examine contents
 	def open(self,opener,silent=False):
 		if not self.closed:
 			if not silent:
-				opener.Print(f"{+self} is already open.")
+				opener.Print(f"{self.nounPhrase(cap=1,plain=True)} is already open.")
 			return False
 		elif not silent:
 			opener.Print(f"You open {-self}.")
@@ -136,6 +154,330 @@ class Box(Core.Container):
 				if isinstance(elem,Core.Creature):
 					elem.addStatus("hidden",source="CONTAINER")
 		return True
+
+
+
+# Bottles are special vessels that regulate the flow of their contents
+# their contents are held behind a narrow neck and can be corked in
+class Bottle(Box):
+	def __init__(self,name,desc,weight,durability,composition,aliases=None,
+	rarity=1,items=None,closed=False,bottleneck=None,**kwargs):
+		super().__init__(name,desc,weight,durability,composition,
+			items if items is not None else [],closed=closed,aliases=aliases,
+			rarity=rarity,**kwargs)
+		self.bottleneck = bottleneck
+
+
+	# bottles hold more liquid than their size suggests
+	def Capacity(self):
+		return self.capacity if self.capacity is not None else 2*self.Size()
+
+
+	# the opening contents must fit through, when not authored the full size
+	def Bottleneck(self):
+		return self.bottleneck if self.bottleneck is not None else self.Size()
+
+
+	# a cork opens freely from outside; from inside it takes a mighty push
+	def open(self,opener,silent=False):
+		if self.closed and opener is not None and opener.parent is self and \
+		Core.hasMethod(opener,"ATHL"):
+			if Core.roll(opener.ATHL()) < 20:
+				opener.Print(f"You push against the cork of " \
+					f"{self.nounPhrase(plain=True)}, but it won't budge!",color="o")
+				return False
+			opener.Print(f"You force {self.nounPhrase(plain=True)} open " \
+				"from inside!",color="o")
+			silent = True
+		return super().open(opener,silent=silent)
+
+
+	# fullness is visible through glass or an open neck: the share of the
+	# space left by solids that the fluids fill
+	def examine(self,looker):
+		# a closed opaque bottle auto-opens in Box.examine, which re-examines
+		if self.closed and not self.material().transparent:
+			return super().examine(looker)
+		result = super().examine(looker)
+		fluid = self.fluid()
+		if fluid is None:
+			return result
+		solids = sum(i.Size() for i in self.items
+			if not Core.hasMethod(i,"Spill"))
+		liquids = sum(i.Size() for i in self.items if Core.hasMethod(i,"Spill"))
+		space = self.Capacity() - solids
+		if self.Capacity() == -1 or space <= 0:
+			fill = 0
+		else:
+			fill = 100*liquids//space
+		doses = fluid.Size() // fluid.doseSize()
+		if doses == 0:
+			looker.Print("Only dregs remain.")
+		elif fill >= 100:
+			looker.Print("It is full.")
+		elif fill > 60:
+			looker.Print("It is mostly full.")
+		elif fill >= 40:
+			looker.Print("It is about half full.")
+		elif doses == 1:
+			looker.Print("One gulp is left.")
+		else:
+			looker.Print("It is less than half full.")
+		return result
+
+
+	# the neck gates discrete objects; liquid composition deforms through it
+	def canPass(self,obj,silent=False):
+		if not obj.material().liquid and obj.Size() > self.Bottleneck():
+			if not silent:
+				Core.Print(f"{+obj} can't fit through {self.nounPhrase(plain=True)}.")
+			return False
+		return super().canPass(obj,silent=silent)
+
+
+	def canAdd(self,I):
+		if I is self or self in I.objTree():
+			return False
+		if Core.hasMethod(I,"Spill"):
+			# fills are all-or-nothing below one whole dose
+			return I.Size() >= I.doseSize() and \
+				(self.vacancy() == -1 or self.vacancy() >= I.doseSize())
+		if not I.material().liquid and I.Size() > self.Bottleneck():
+			return False
+		return super().canAdd(I)
+
+
+	# entering fluid quantizes down to whole doses, bounded by the vacancy
+	# the remainder is lost
+	def add(self,I,allowOverflow=False):
+		if Core.hasMethod(I,"Spill"):
+			dose = I.doseSize()
+			allowed = I.Size()
+			if self.vacancy() != -1:
+				allowed = min(allowed,self.vacancy())
+			allowed = (allowed // dose) * dose
+			if allowed < dose:
+				return False
+			I.weight = allowed*I.density()
+			I.updateAliases()
+		return super().add(I,allowOverflow=allowOverflow)
+
+
+	# the vessel's representative fluid
+	# determines the one drunk from, immersed in and named first
+	def fluid(self):
+		fluids = [i for i in self.items if Core.hasMethod(i,"Spill")]
+		if not fluids:
+			return None
+		return max(fluids,key=lambda p:(p.Size(),-p.density(),-p.id))
+
+
+	# what the neck yields when the vessel pours
+	def serve(self,silent=False):
+		fluid = self.fluid()
+		if fluid is not None:
+			return fluid
+		passable = [i for i in self.items if self.canPass(i,silent=True)]
+		if passable:
+			return max(passable,key=lambda i:i.Size())
+		if self.items and not silent:
+			biggest = max(self.items,key=lambda i:i.Size())
+			Core.Print(f"{+biggest} doesn't seem to come out " \
+				f"of {self.nounPhrase(plain=True)}.")
+		return None
+
+
+	# there is no dry ledge inside a bottle: contents share the fluid
+	def requiredImmersion(self,obj):
+		if obj.parent is not self:
+			return None
+		fluid = self.fluid()
+		if fluid is not None and fluid.canImmerse(obj):
+			return fluid
+		return None
+
+
+	# contents substantial enough to appear in the vessel's name
+	# any solid, but fluids only at one dose or more (dregs aren't named)
+	def describableContents(self):
+		isSubDoseFluid = lambda i: Core.hasMethod(i,"Spill") and \
+			i.Size() < i.doseSize()
+		return [i for i in self.items if not isSubDoseFluid(i)]
+
+
+	# the single fluid that lends the vessel its whole name ('green potion')
+	# only a small transparent vessel of substantially one fluid qualifies
+	def identityFluid(self):
+		if not self.material().transparent:
+			return None
+		if not self.items or (self.Capacity() != -1 and \
+		100*self.itemsSize()//self.Capacity() < 10):
+			return None
+		describables = self.describableContents()
+		if len(describables) != 1 or not Core.hasMethod(describables[0],"Spill"):
+			return None
+		fluid = describables[0]
+		# only a vessel of a few doses presents as the potion itself
+		if self.Capacity() == -1 or self.Capacity() > 3*fluid.doseSize():
+			return None
+		tokens = fluid.name.replace("-"," ").split()
+		if any(token in Data.vesselTerms for token in tokens):
+			return fluid
+		return None
+
+
+	# whether obj is the fluid this vessel borrows its name from
+	# a term matching the vessel's real name or aliases is not borrowing
+	def embodies(self,obj,term):
+		if term == self.name.lower() or term in self.aliases:
+			return False
+		return self.identityFluid() is obj
+
+
+	# the vessel's authored participle form ("bottled"), None when it has none
+	def participle(self):
+		for token in self.name.replace("-"," ").split():
+			if token in Data.vesselParticiples:
+				return Data.vesselParticiples[token]
+		return None
+
+
+	# the computed display name; when plural, each branch pluralizes the
+	# nouns that multiply with the vessel
+	def contentsName(self,plural=False):
+		vessel = self.Plural() if plural else self.name
+		# negligible contents are not worth a word
+		if not self.items or (self.Capacity() != -1 and \
+		100*self.itemsSize()//self.Capacity() < 10):
+			return vessel
+
+		# describables: contents substantial enough to appear in the name
+		describables = self.describableContents()
+		# substantially full of nothing describable: list the dregs
+		if not describables:
+			if plural or len(Core.bagObjects(self.items)) > 2:
+				return f"{vessel} with things in {'them' if plural else 'it'}"
+			return Core.listObjects(f"{self.name} with ",self.items," in it")
+
+		# 'bottle with things in it'
+		if len(Core.bagObjects(describables)) > 2:
+			return f"{vessel} with things in {'them' if plural else 'it'}"
+		fluids = [d for d in describables if Core.hasMethod(d,"Spill")]
+
+		# 'bottled fairy'; twin vessels -> 'bottled fairies'
+		if not fluids:
+			bag = Core.bagObjects(describables)
+			if len(bag) == 1:
+				onlySolid,count = bag[0]
+				# only vessels with an authored participle get the form, and
+				# a contained vessel always keeps its own identity
+				participle = self.participle()
+				if count == 1 and participle is not None and \
+				not isinstance(onlySolid,Core.Container):
+					content = onlySolid.Plural() if plural else onlySolid.name
+					return f"{participle} {content}"
+				# several of one solid: 'bottle with 2 fairies in it'
+				if plural:
+					return f"{vessel} with things in them"
+				return Core.listObjects(f"{self.name} with ",describables," in it")
+			# 'bottle with things in it'
+			if any(count > 1 for _,count in bag):
+				return f"{vessel} with things in {'them' if plural else 'it'}"
+
+		# 'green potion' or 'bottle of coffee'
+		if len(describables) == 1 and fluids:
+			# fluids whose name implies the vessel lend it their whole name
+			identity = self.identityFluid()
+			if identity is not None:
+				return Core.pluralize(identity.name) if plural else identity.name
+			return f"{vessel} of {fluids[0].name}"
+
+		# 'bottle of water and oil'
+		if len(fluids) == len(describables) == 2:
+			lead = self.fluid()
+			other = next(f for f in fluids if f is not lead)
+			return f"{vessel} of {lead.name} and {other.name}"
+
+		# 'bottle with some water and a fairy in it'
+		if plural:
+			return f"{vessel} with things in them"
+		return Core.listObjects(f"{self.name} with ",describables," in it")
+
+
+	# drink the fluid if any, else tip out the largest content that fits
+	# through the neck; intent only narrates when something else comes out
+	def imbibe(self,drinker,intent=None):
+		if self.closed:
+			drinker.Print(f"{self.nounPhrase(cap=1,plain=True)} is closed.")
+			return False
+		if not self.items:
+			drinker.Print(f"{self.nounPhrase(cap=1,plain=True)} is empty.")
+			return False
+
+		# main fluid comes out, otherwise the largest passable solid
+		obj = self.serve()
+		if obj is None:
+			return False
+
+		# contents come out by tipping the vessel, or reaching in
+		liftable = not self.fixed and self.Weight() < 4*drinker.STR()
+		reachable = self.vacancy() <= drinker.Size()
+		if not liftable and not reachable:
+			# TODO: suggest tipping the vessel over, or tip it automatically
+			drinker.Print(f"You are outside {self.nounPhrase(plain=True)}; " \
+				f"your mouth can't reach {-obj}.")
+			return False
+
+		if intent is not None and obj is not intent:
+			if liftable:
+				drinker.Print(f"You tip {self.nounPhrase(plain=True)}; " \
+					f"{-obj} comes out first!")
+			else:
+				drinker.Print(f"You can only get to {-obj}.")
+
+		if Core.hasMethod(obj,"Spill"):
+			verb = "drink" if liftable else "lap"
+			return obj.consume(drinker,verb=verb)
+		if Core.hasMethod(obj,"consume"):
+			return obj.consume(drinker)
+		if liftable:
+			# an unconsumable content merely tips out of the bottle; it escapes!
+			drinker.Print(f"{+obj} tumbles out of {self.nounPhrase(plain=True)}!")
+			return obj.changeLocation(drinker.parent)
+		# an inedible content can't be drunk out without tipping the vessel
+		drinker.Print(f"You can't eat {-obj}.")
+		return False
+
+
+	# bottles are named by their contents; plain=True names the vessel itself
+	def nounPhrase(self,det="",n=-1,plural=False,cap=0,includePosture=False,
+	plain=False):
+		if n > 1:
+			plural = True
+		if plain:
+			strname = self.Plural() if plural else self.name
+			if det == "":
+				det = self.definiteDeterminer()
+		else:
+			strname = self.contentsName(plural=plural)
+
+		if n > 1:
+			strname = str(n) + " " + strname
+		if self.determiner is not None:
+			det = self.determiner
+		if det == "" and n == 1:
+			det = "your" if self.definiteDeterminer() == "your" else "a"
+		if det:
+			if det == "a":
+				# a count-led phrase takes no article
+				if not plural and not strname[0].isdigit():
+					article = "an " if strname[0] in Data.vowels else "a "
+					strname = article + strname
+			else:
+				strname = det + " " + strname
+		if cap > 0:
+			strname = Core.capWords(strname,c=cap)
+		return strname
 
 
 
@@ -173,20 +515,21 @@ class Controller(Core.Item):
 
 # Food heals the eater when consumed, then is removed from inventory
 class Food(Core.Item):
-	def __init__(self,name,desc,weight,durability,composition,heal,**kwargs):
-		super().__init__(name,desc,weight,durability,composition,**kwargs)
-		self.heal = heal
-
-	# heals hp to the player, removes food from inventory
+	# taste the food, fire its material's consume trigger, and destroy it
 	def consume(self,eater):
 		if isinstance(eater,Core.Player):
 			Core.Print(f"You consume {-self}.")
 		else:
 			Core.Print(f"{+eater} eats {-self}.")
-		h = eater.heal(self.heal)
+		self.taste(eater)
 		eater.lastAte = Core.game.time
-		if h == 0 and isinstance(eater,Core.Player):
-			Core.Print("Yummy...")
+
+		# print a nice message if nothing changed after eating
+		before = (eater.hp,eater.mp,[tuple(e) for e in eater.status])
+		Effects.evokeEffects(self.material().consume,eater,self,eater)
+		if (eater.hp,eater.mp,[tuple(e) for e in eater.status]) == before:
+			eater.Print("Yummy...")
+
 		eater.checkHungry()
 		self.destroy(self)
 
@@ -204,8 +547,8 @@ class Fountain(Core.Fixture):
 		pass
 
 
-	def imbibe(self):
-		Core.Print(f"You drink from {-self.name}.")
+	def imbibe(self,drinker,intent=None):
+		Core.Print(f"You drink from {-self}.")
 
 
 
@@ -580,9 +923,19 @@ class Plash(Core.Portal):
 			self.name in self.LIQUID_SIZES
 
 		if det.lower() == "the":
-			phrase = f"the {self.name}"
+			# a loose quantity is definite by its size name ("the small
+			# puddle of oil"); contained fluid is just "the oil"
+			if usesSizeName and not inContainer:
+				phrase = f"the {sizeName} of {self.composition}"
+			else:
+				phrase = f"the {self.name}"
 		elif inContainer and self.fillPercent() >= 10:
-			phrase = f"some {self.name}" if det == "a" or n >= 1 else self.name
+			if det == "a" or n >= 1:
+				phrase = f"some {self.name}"
+			elif det:
+				phrase = f"{det} {self.name}"
+			else:
+				phrase = self.name
 		elif usesSizeName:
 			if n > 1:
 				phrase = f"{n} {sizeName}s of {self.composition}"
@@ -665,10 +1018,6 @@ class Plash(Core.Portal):
 		if not self.infinite:
 			return 0
 		return Core.min1(self.infinite // self.density())
-
-
-	def consume(self,eater):
-		return self.imbibe(eater)
 
 
 	def disoccupy(self,occupant):
@@ -835,12 +1184,41 @@ class Plash(Core.Portal):
 		self.checkSize()
 
 
-	def imbibe(self,drinker):
-		Core.Print(f"You drink from {-self}.")
-		self.taste(drinker)
+	# the size of one gulp of this fluid, per its material
+	def doseSize(self):
+		return self.material().dose
 
-		if not self.infinite:
-			self.drain(3)
+
+	# ingest one serving of this fluid: taste, fire its consume trigger,
+	# and drain the serving; a caller may arbitrate the serving size, the
+	# default is one dose of this substance
+	# a fluid under one serving is drunk up entirely, but has no effect
+	# a drinker beside or inside the fluid laps it up rather than lifting
+	# a vessel; vessel callers pass the verb (they know if they were lifted)
+	def consume(self,eater,serving=None,verb=None):
+		if serving is None:
+			serving = self.doseSize()
+		if verb is None:
+			verb = "lap" if eater.parent in (self,self.parent) else "drink"
+		# this serving finishes a finite fluid
+		last = not self.infinite and self.Size() <= serving
+		if verb == "lap":
+			Core.Print(f"You lap up the last of {-self}." if last \
+				else f"You lap up {-self}.")
+		else:
+			Core.Print(f"You {verb} the last of {-self}." if last \
+				else f"You {verb} {-self}.")
+		self.taste(eater)
+		fullDose = self.Size() >= serving
+		if fullDose:
+			Effects.evokeEffects(self.material().consume,eater,self,eater)
+		self.drain(serving*self.density() if fullDose else self.weight)
+		return fullDose
+
+
+	# drinking directly takes the standard gulp (a plash serves only itself)
+	def imbibe(self,drinker,intent=None):
+		return self.consume(drinker)
 
 
 	def merge(self,other):
@@ -1021,23 +1399,6 @@ class Plash(Core.Portal):
 		if traverser is Core.player:
 			Core.game.setPronouns(self)
 		return True
-
-
-
-class Potion(Bottle):
-	# heals the player hp 1000, replaces potion with an empty bottle
-	def imbibe(self,drinker):
-		drinker.Print(f"You drink {-self}.")
-		drinker.heal(1000)
-		self.replace("bottle")
-
-	# TODO: when breaking, spill potion out and then call bottle.Break
-
-	def pour(self,obj=None):
-		if obj is not None:
-			if Core.hasMethod(obj,"drench"):
-				obj.drench(self)
-		self.replace("bottle")
 
 
 
@@ -1359,15 +1720,24 @@ class Door(Window):
 
 factory = {
 	"black hole": lambda: Core.Item("black hole","A spherical vortex of darkness.",10000,-1,"void"),
-	"blue potion": lambda: Potion("blue potion", "A bubbling blue liquid in a glass bottle.",10,3,"glass",["bottle","glass","potion"],2),
-	"bottle": lambda: Bottle("bottle","An empty glass bottle",6,3,"glass",["glass","glass bottle"]),
-	"coffee": lambda: Potion("bottle of coffee","A bottle of frothy dark brown liquid.",10,3,"glass",["coffee","espresso","bottle"],1),
+	"blue potion": lambda: Bottle("bottle","A glass bottle.",4,3,"glass",
+		["glass","glass bottle"],2,bottleneck=2,
+		items=[Plash(8,composition="blue potion")]),
+	"bottle": lambda: Bottle("bottle","A glass bottle.",4,3,"glass",
+		["glass","glass bottle"],bottleneck=2),
+	"coffee": lambda: Bottle("bottle","A glass bottle.",4,3,"glass",
+		["glass","glass bottle"],1,bottleneck=2,
+		items=[Plash(8,composition="coffee")]),
 	"compass": lambda: Core.Compass("compass","A plain steel compass with a red needle.",2,10,"steel",rarity=2,plural="compasses"),
-	"green potion": lambda: Potion("green potion", "A bubbling green liquid in a glass bottle.",10,3,"glass",["bottle","glass","potion"],2),
+	"green potion": lambda: Bottle("bottle","A glass bottle.",4,3,"glass",
+		["glass","glass bottle"],2,bottleneck=2,
+		items=[Plash(8,composition="green potion")]),
 	"iron ingot": lambda: Core.Item("iron ingot","A solid bar of iron.",20,200,"iron",["ingot","bar","iron"]),
 	"puddle": lambda: Plash(randint(2,10),name="puddle",
 		desc="A small puddle of murky water.",composition="water"),
-	"red potion": lambda: Potion("red potion", "A bubbling red liquid in a glass bottle.",10,3,"glass",["bottle","glass","potion"],2),
+	"red potion": lambda: Bottle("bottle","A glass bottle.",4,3,"glass",
+		["glass","glass bottle"],2,bottleneck=2,
+		items=[Plash(8,composition="red potion")]),
 	"shard": lambda: Core.Shard("glass",2),
 	"sword of brawniness": lambda: Core.Weapon("sword of brawniness",
 		"A sword emanating an aura of strength.",4,20,"iron",4,2,5,1,"s",

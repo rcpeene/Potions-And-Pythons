@@ -110,48 +110,56 @@ reqSource=None,silent=False,allowRooms=False,preferLocalTree=False):
 		term = term[3:]
 		mine = True
 
-	matches = set()
-	if queryType == "player" or queryType == "both":
-		matches |= Core.player.nameQuery(term,d=playerD)
-	if queryType == "room" or queryType == "both":
-		matches |= Core.player.surroundings().nameQuery(term,d=roomD)
-	if not allowRooms:
-		matches = {match for match in matches if not isinstance(match,Core.Room)}
-	if queryType == "player":
-		matches |= {carried for carried in Core.player.carrying() \
-			if Core.nameMatch(term,carried)}
+	# aggregate potential matches across any relevant queries, keeping
+	# query discovery order so resolution is deterministic
+	matches = []
 	if term in ("me","myself","player","self"):
-		matches.add(Core.player)
+		matches.append(Core.player)
+	if queryType == "player" or queryType == "both":
+		matches += Core.player.nameQuery(term,d=playerD)
+	if queryType == "player":
+		matches += [carried for carried in Core.player.carrying() \
+			if Core.nameMatch(term,carried)]
+	if queryType == "room" or queryType == "both":
+		matches += Core.player.surroundings().nameQuery(term,d=roomD)
+	if not allowRooms:
+		matches = [match for match in matches if not isinstance(match,Core.Room)]
 	if term in ("here","room","place","surroundings"):
-		matches.add(Core.player.parent)
+		matches.append(Core.player.parent)
+	# overlapping queries may find an object twice; keep first occurrences
+	matches = list(dict.fromkeys(matches))
 
-	# if not allowRooms:
-	# 	matches = {match for match in matches if not isinstance(match,Core.Room)}
+	# filter matches based on additional criteria
 	if filter:
-		matches = {match for match in matches if filter(match)}
+		matches = [match for match in matches if filter(match)]
 	if reqSource:
 		isMatch = lambda obj: Core.nameMatch(reqSource,obj.parent) or \
 			Core.nameMatch(reqSource,obj.anchor())
-		matches = {match for match in matches if isMatch(match)}
+		matches = [match for match in matches if isMatch(match)]
 	if mine:
 		isMatch = lambda obj: Core.player in obj.ancestors() or obj.determiner == "your"
-		matches = {match for match in matches if isMatch(match)}
+		matches = [match for match in matches if isMatch(match)]
 	if preferLocalTree:
 		localTree = Core.player.parent.objTree(includeSelf=True)
-		localMatches = matches & localTree
+		localMatches = [match for match in matches if match in localTree]
 		if localMatches:
 			matches = localMatches
 
+	# some vessels may share a name with contents they embody (i.e green potion)
+	# remove the inner contents in this case to avoid weird redundancies
+	matches = [m for m in matches if not (m.parent in matches and \
+		Core.hasMethod(m.parent,"embodies") and m.parent.embodies(m,term))]
+
 	# if two items are practically identical, only keep one of them
-	uniqueMatches = set()
+	uniqueMatches = []
 	for obj in matches:
 		if not any(obj.objMatch(m) for m in uniqueMatches):
-			uniqueMatches.add(obj)
+			uniqueMatches.append(obj)
 
 	if len(uniqueMatches) > 1:
 		return chooseObject(term,uniqueMatches,verb)
 	elif len(uniqueMatches) == 1:
-		return uniqueMatches.pop()
+		return uniqueMatches[0]
 
 	suffix = ""
 	if not silent:
@@ -188,7 +196,7 @@ def refuseVerbDistance(verb,obj,describeTarget=True):
 
 
 def enforceVerbScope(verb,obj,permitAnchor=True,permitParent=False,permitSelf=False,
-permitDistance=False,permitOutside=False):
+permitDistance=False,permitOutside=False,tool=None):
 	if obj is None:
 		return True
 	parent = Core.player.parent
@@ -208,10 +216,32 @@ permitDistance=False,permitOutside=False):
 	if not permitParent and obj is parent:
 		Core.Print(f"You can't {verb} {-obj}, you're {parent.passprep} {parent.pronoun}.")
 		return True
-	if not permitOutside and obj is not parent and obj.parent not in (parent,Core.player):
-		Core.Print(f"You can't {verb} {-obj},",obj/
-		f"is {obj.parent.passprep} {-obj.parent}.")
-		return True
+	if not permitOutside and obj is not parent:
+		# each container between obj and the player blocks interaction if
+		# closed, creature-held, larger than the player, or too narrow for
+		# the reaching tool (by default, a hand)
+		if tool is None:
+			handSize = Core.min1(Core.player.Size()//8)
+			tool = Items.Hand("hand","",handSize,-1,None,determiner="your")
+		barrier = obj.parent
+		while barrier not in (parent,Core.player,None):
+			prep = getattr(barrier,"passprep","in")
+			if isinstance(barrier,Core.Creature):
+				Core.Print(f"You can't {verb} {-obj}, {-barrier} has {obj.pronoun}.")
+				return True
+			if getattr(barrier,"closed",False):
+				Core.Print(f"You can't {verb} {-obj}, {-barrier} is closed.")
+				return True
+			if barrier.Size() > Core.player.Size():
+				Core.Print(f"You can't {verb} {-obj},",obj/
+				f"is {prep} {-barrier} and you're not.")
+				return True
+			if Core.hasMethod(barrier,"canPass") and \
+			not barrier.canPass(tool,silent=True):
+				Core.Print(f"You can't {verb} {-obj}; " \
+					f"{-tool} can't fit {prep} {-barrier}.")
+				return True
+			barrier = barrier.parent
 	if not permitSelf and obj is Core.player:
 		Core.Print(f"You can't {verb} yourself.")
 		return True
@@ -1468,17 +1498,37 @@ def Don(dobj,iobj,prep):
 def Drink(dobj,iobj,prep):
 	if prep not in ("from","using","with",None):
 		return promptHelp("Command not understood.")
-	if prep == "from": dobj = iobj
+	# a bare 'drink from Y' just drinks from Y
+	if prep == "from" and dobj is None:
+		dobj = iobj
+		iobj = None
 
-	I = findObject(dobj,"drink",preferLocalTree=True)
+	# 'drink X from Y': X must actually be in Y, though Y still
+	# decides what comes out (see Bottle.imbibe)
+	if prep == "from" and iobj is not None:
+		I = findObject(dobj,"drink",reqSource=iobj,preferLocalTree=True)
+	else:
+		I = findObject(dobj,"drink",preferLocalTree=True)
 	if I is None: return False
+
+	# if target is not a container but is in a container,
+	# assume the intent is to drink from enclosing container
+	target = None
+	if I.parent is not None and I.parent is not Core.player.parent and \
+	not isinstance(I,Core.Container) and Core.hasMethod(I.parent,"imbibe"):
+		target = I
+		I = I.parent
+
 	Core.game.setPronouns(I)
 	if enforceVerbScope("drink",I,permitAnchor=False): return False
 
 	if not Core.hasMethod(I,"imbibe"):
 		Core.Print(f"You can't drink {-I}.")
 		return False
-	I.imbibe(Core.player)
+	# drinking from a corked bottle uncorks it first
+	if getattr(I,"closed",False) and not I.open(Core.player):
+		return False
+	I.imbibe(Core.player,intent=target)
 	return True
 
 
@@ -1560,9 +1610,15 @@ def Eat(dobj,iobj,prep):
 	Core.game.setPronouns(I)
 	if enforceVerbScope("eat",I,permitAnchor=False): return False
 
-	# if not isinstance(I,Items.Food):
 	if not Core.hasMethod(I,"consume"):
 		Core.Print(f"You can't eat {-I}.")
+		return False
+
+	# a vessel must be open, and its opening must admit the food
+	oldParent = I.parent
+	if getattr(oldParent,"closed",False) and not oldParent.open(Core.player):
+		return False
+	if Core.hasMethod(oldParent,"canPass") and not oldParent.canPass(I):
 		return False
 
 	I.consume(Core.player)
@@ -2663,15 +2719,27 @@ def Sleep(dobj,iobj,prep):
 
 
 def Smell(dobj,iobj,prep):	
-	if prep not in ("using","with",None):
+	if prep not in ("from","in","inside","into","using","with",None):
 		return promptHelp("Command not understood.")
+	# 'smell in the chest' smells the chest
+	if dobj is None:
+		dobj = iobj
+		iobj = None
 
 	# TODO: if blinded, randomly smell something in the room?
 	if dobj in ("here","room"):
 		I = Core.player.parent.floor
 	else:
-		I = findObject(dobj,"smell",preferLocalTree=True)
+		# 'smell the goblin from the chest': the goblin must be in the chest
+		if iobj is not None and prep in ("from","in","inside","into"):
+			I = findObject(dobj,"smell",reqSource=iobj,preferLocalTree=True)
+		else:
+			I = findObject(dobj,"smell",preferLocalTree=True)
 	if I is None: return False
+	# a vessel or closed container answers for its contents when smelled
+	if I.parent is not None and I.parent is not Core.player.parent and \
+	(Core.hasMethod(I.parent,"imbibe") or getattr(I.parent,"closed",False)):
+		I = I.parent
 	Core.game.setPronouns(I)
 	if enforceVerbScope("smell",I,permitSelf=True,permitParent=True): return False
 
